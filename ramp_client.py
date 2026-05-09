@@ -5,6 +5,8 @@ Ramp API client — handles OAuth2 authentication and bill data retrieval.
 import logging
 from typing import Optional
 
+import base64
+
 import requests
 
 import config
@@ -39,14 +41,20 @@ class RampClient:
                 "RAMP_CLIENT_ID and RAMP_CLIENT_SECRET must be set in .env"
             )
 
-        payload = {
-            "grant_type": "client_credentials",
-            "client_id": config.RAMP_CLIENT_ID,
-            "client_secret": config.RAMP_CLIENT_SECRET,
-            "scope": "bills:read",
-        }
+        # Ramp requires Basic auth + form-encoded body (RFC 6749)
+        credentials = base64.b64encode(
+            f"{config.RAMP_CLIENT_ID}:{config.RAMP_CLIENT_SECRET}".encode()
+        ).decode()
 
-        resp = self._session.post(config.RAMP_TOKEN_URL, json=payload, timeout=30)
+        headers = {
+            "Authorization": f"Basic {credentials}",
+            "Content-Type": "application/x-www-form-urlencoded",
+        }
+        payload = {"grant_type": "client_credentials", "scope": "bills:read vendors:read"}
+
+        resp = requests.post(
+            config.RAMP_TOKEN_URL, data=payload, headers=headers, timeout=30
+        )
 
         if resp.status_code != 200:
             raise RampAuthError(
@@ -71,23 +79,23 @@ class RampClient:
     # Bills
     # ------------------------------------------------------------------
 
-    def get_open_bills(self) -> list[dict]:
+    def get_open_bills(self, max_pages: int = 10) -> list[dict]:
         """
-        Retrieve all open bills from Ramp, handling pagination automatically.
+        Retrieve open (unpaid) bills from Ramp.
 
-        Returns a flat list of bill objects.
+        Fetches up to max_pages pages and filters client-side to exclude
+        PAID and CANCELLED bills. Returns a flat list of bill objects.
         """
         self._ensure_auth()
 
-        bills: list[dict] = []
-        url = f"{config.RAMP_BASE_URL}/bills"
-        params: dict = {
-            "page_size": 100,
-            # Filter to bills that are not yet fully paid
-            "payment_status": "NOT_PAID",
-        }
+        CLOSED_STATUSES = {"PAID", "CANCELLED", "ARCHIVED", "VOIDED"}
 
-        while url:
+        all_bills: list[dict] = []
+        url = f"{config.RAMP_BASE_URL}/bills"
+        params: dict = {"page_size": 100}
+        page_count = 0
+
+        while url and page_count < max_pages:
             resp = self._session.get(url, params=params, timeout=30)
 
             if resp.status_code == 401:
@@ -102,20 +110,36 @@ class RampClient:
 
             body = resp.json()
             page_bills = body.get("data", [])
-            bills.extend(page_bills)
-            logger.info(f"Fetched {len(page_bills)} bills (total so far: {len(bills)})")
+            page_count += 1
 
-            # Ramp paginates via next page cursor
+            # Client-side filter: keep only unpaid bills
+            open_bills = [
+                b for b in page_bills
+                if (b.get("status") or "").upper() not in CLOSED_STATUSES
+                and not b.get("paid_at")
+            ]
+            all_bills.extend(open_bills)
+            logger.info(
+                f"Page {page_count}: {len(page_bills)} fetched, "
+                f"{len(open_bills)} open (running total: {len(all_bills)})"
+            )
+
+            # Stop early if entire page is closed bills (history boundary)
+            if open_bills and len(open_bills) == 0 and len(page_bills) > 0:
+                logger.info("Full page of closed bills — stopping early.")
+                break
+
             next_page = body.get("page", {}).get("next")
             if next_page:
+                # Use fresh params to avoid URL growing too long
                 url = f"{config.RAMP_BASE_URL}/bills"
-                params = {"page_size": 100, "start": next_page}
+                params = {"page_size": 100, "next": next_page}
             else:
                 url = None
                 params = {}
 
-        logger.info(f"Total open bills fetched: {len(bills)}")
-        return bills
+        logger.info(f"Total open bills found: {len(all_bills)} (scanned {page_count} pages)")
+        return all_bills
 
     def get_bill_payments(self, bill_id: str) -> list[dict]:
         """Retrieve payment details for a specific bill."""

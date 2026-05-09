@@ -13,7 +13,7 @@ RAMP_CLIENT_ID: str = os.getenv("RAMP_CLIENT_ID", "")
 RAMP_CLIENT_SECRET: str = os.getenv("RAMP_CLIENT_SECRET", "")
 RAMP_ENVIRONMENT: str = os.getenv("RAMP_ENVIRONMENT", "sandbox")
 
-RAMP_TOKEN_URL = "https://api.ramp.com/v1/public/customer/token"
+RAMP_TOKEN_URL = "https://api.ramp.com/developer/v1/token"
 
 RAMP_BASE_URLS = {
     "sandbox": "https://demo-api.ramp.com/developer/v1",

@@ -32,10 +32,15 @@ def fetch_bills(use_mock: bool = False) -> list[dict]:
         client = RampClient()
         bills = client.get_open_bills()
         if not bills:
-            logger.warning("Ramp API returned 0 bills — falling back to mock data.")
+            logger.warning("No open bills found in Ramp — falling back to mock data for demo.")
             return get_mock_bills()
+        logger.info(f"Loaded {len(bills)} live bills from Ramp.")
         return bills
-    except (RampAuthError, RampAPIError) as e:
+    except RampAuthError as e:
+        logger.error(f"Ramp auth error: {e}")
+        logger.info("Falling back to mock data for demo.")
+        return get_mock_bills()
+    except RampAPIError as e:
         logger.error(f"Ramp API error: {e}")
         logger.info("Falling back to mock data for demo.")
         return get_mock_bills()

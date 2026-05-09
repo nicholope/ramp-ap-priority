@@ -90,8 +90,34 @@ class ScoringEngine:
         raw_exposure: list[float] = []
 
         for bill in bills:
-            due = _parse_date(bill.get("due_date"))
-            unpaid = float(bill.get("amount_due") or bill.get("total_amount") or 0)
+            # --- Normalize real Ramp bill structure ---
+            # Vendor (may be nested or flat)
+            vendor = bill.get("vendor") or {}
+            if isinstance(vendor, dict):
+                bill["vendor_name"] = vendor.get("name") or bill.get("vendor_name", "Unknown Vendor")
+                bill["vendor_id"] = vendor.get("id") or bill.get("vendor_id", "UNKNOWN")
+            # Amount: Ramp returns minor units (cents) with a conversion rate
+            payment_obj = bill.get("payment") or {}
+            amount_obj = payment_obj.get("amount") or {}
+            raw_amount = float(
+                bill.get("amount_due")
+                or bill.get("total_amount")
+                or amount_obj.get("amount")
+                or 0
+            )
+            conversion = float(amount_obj.get("minor_unit_conversion_rate") or 1)
+            # If amount looks like cents (> 10000 and conversion is 100), convert
+            if conversion == 100 and raw_amount > 0 and "amount_due" not in bill and "total_amount" not in bill:
+                raw_amount = raw_amount / 100
+            unpaid = raw_amount
+
+            # Due date: check multiple possible fields
+            due = (
+                _parse_date(bill.get("due_date"))
+                or _parse_date(bill.get("payment_due_date"))
+                or _parse_date(payment_obj.get("effective_date"))
+                or _parse_date(bill.get("issued_at"))
+            )
 
             # Days until due
             if due:
@@ -107,7 +133,7 @@ class ScoringEngine:
             # Payment method
             payment_method = (
                 bill.get("payment_method")
-                or bill.get("payment", {}).get("payment_method")
+                or payment_obj.get("payment_method")
                 or "UNKNOWN"
             )
             bill["payment_method_normalized"] = payment_method.upper()
@@ -120,9 +146,15 @@ class ScoringEngine:
 
             # Approval blocked
             approval_status = (
-                bill.get("approval_status") or bill.get("status") or ""
-            ).upper()
+                bill.get("approval_status")
+                or (payment_obj.get("details") or {}).get("approval_status")
+                or bill.get("status")
+                or ""
+            ).upper() if isinstance(
+                bill.get("approval_status") or bill.get("status") or "", str
+            ) else ""
             bill["approval_blocked"] = approval_status in ("PENDING", "PENDING_APPROVAL", "", "DRAFT")
+            bill["approval_status"] = approval_status or "UNKNOWN"
 
             # Base urgency (adjusted for lead time)
             adjusted_days = bill["days_until_due"] - lead_days
